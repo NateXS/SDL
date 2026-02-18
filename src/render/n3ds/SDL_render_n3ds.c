@@ -483,6 +483,10 @@ static bool N3DS_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, S
             verts++;
         }
     } else {
+        N3DS_TextureData *n3ds_tex = (N3DS_TextureData *)texture->internal;
+        float scale_u = (float)texture->w / (float)n3ds_tex->texture.width;
+        float scale_v = (float)texture->h / (float)n3ds_tex->texture.height;
+
         for (i = 0; i < count; i++) {
             int j;
             float *xy_;
@@ -508,8 +512,8 @@ static bool N3DS_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, S
 
             verts->col = FColorToColor(col_);
 
-            verts->u = uv_[0];
-            verts->v = 1.0f - uv_[1];
+            verts->u = uv_[0] * scale_u;
+            verts->v = 1.0f - (uv_[1] * scale_v);
 
             verts++;
         }
