@@ -39,7 +39,6 @@
  *
  * TODO:
  * - Native SDL_PIXELFORMAT_RGB888 support (breaks with SDL_TEXTUREACCESS_STREAMING)
- * - Fix GX Display Transfer usage for offloading texture swizzling to hardware
  */
 
 static u8 SwizzleLUT[64] = {
@@ -167,11 +166,6 @@ static inline SDL_Color FColorToColor(SDL_FColor fc)
     return c;
 }
 
-static inline int InVram(void *data)
-{
-    return data < (void *)0x20000000;
-}
-
 static int TextureNextPow2(unsigned int w)
 {
     if (w < 8)
@@ -185,9 +179,22 @@ static int TextureNextPow2(unsigned int w)
     return w + 1;
 }
 
-static int TextureAlign8(unsigned int w)
+static GX_TRANSFER_FORMAT TextureFmtToTransferFmt(GPU_TEXCOLOR fmt)
 {
-    return (w + 7) & (~7);
+    switch (fmt) {
+    case GPU_RGBA8:
+        return GX_TRANSFER_FMT_RGBA8;
+    case GPU_RGB8:
+        return GX_TRANSFER_FMT_RGB8;
+    case GPU_RGBA5551:
+        return GX_TRANSFER_FMT_RGB5A1;
+    case GPU_RGB565:
+        return GX_TRANSFER_FMT_RGB565;
+    case GPU_RGBA4:
+        return GX_TRANSFER_FMT_RGBA4;
+    default:
+        return GX_TRANSFER_FMT_RGBA8;
+    }
 }
 
 static void TextureActivate(SDL_Texture *texture)
@@ -233,8 +240,8 @@ static bool N3DS_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL
     N3DS_texture->pitch = N3DS_texture->texture.width * SDL_BYTESPERPIXEL(texture->format);
     N3DS_texture->size = N3DS_texture->texture.height * N3DS_texture->pitch;
 
-    N3DS_texture->unswizzledWidth = TextureAlign8(texture->w);
-    N3DS_texture->unswizzledHeight = TextureAlign8(texture->h);
+    N3DS_texture->unswizzledWidth = N3DS_texture->texture.width;
+    N3DS_texture->unswizzledHeight = N3DS_texture->texture.height;
     N3DS_texture->unswizzledPitch = N3DS_texture->unswizzledWidth * SDL_BYTESPERPIXEL(texture->format);
     N3DS_texture->unswizzledSize = N3DS_texture->unswizzledHeight * N3DS_texture->unswizzledPitch;
 
@@ -318,35 +325,36 @@ static void N3DS_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 
     /* We do whole texture updates, at least for now */
 
-    /*
-    GSPGPU_FlushDataCache(N3DS_texture->unswizzledBuffer, N3DS_texture->unswizzledSize);
-    C3D_SyncDisplayTransfer(
-        N3DS_texture->unswizzledBuffer,
-        GX_BUFFER_DIM(N3DS_texture->unswizzledWidth, N3DS_texture->unswizzledHeight),
-        N3DS_texture->texture.data,
-        GX_BUFFER_DIM(N3DS_texture->texture.width, N3DS_texture->texture.height),
-        GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(1) | GX_TRANSFER_RAW_COPY(0) |
-        GX_TRANSFER_IN_FORMAT(N3DS_texture->texture.fmt) | GX_TRANSFER_OUT_FORMAT(N3DS_texture->texture.fmt) |
-        GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO)
-    );
-    */
-
-    if (SDL_BYTESPERPIXEL(texture->format) == 4) {
-        uint32_t *dst = N3DS_texture->texture.data;
-        for (int y = 0; y < N3DS_texture->unswizzledHeight; y++) {
-            uint32_t *src = (uint32_t *)(N3DS_texture->unswizzledBuffer + (y * N3DS_texture->unswizzledPitch));
-            for (int x = 0; x < N3DS_texture->unswizzledWidth; x++, src++) {
-                dst[SwizzleLUT[(x & 7) + ((y & 7) << 3)] + ((x & (~7)) << 3) + ((y & (~7)) * N3DS_texture->texture.width)] = *src;
+    /* We can only do GPU swizzling if texture dimensions are 64x64 or higher */
+    if (N3DS_texture->texture.width < 64 || N3DS_texture->texture.height < 64) {
+        if (SDL_BYTESPERPIXEL(texture->format) == 4) {
+            uint32_t *dst = N3DS_texture->texture.data;
+            for (int y = 0; y < N3DS_texture->unswizzledHeight; y++) {
+                uint32_t *src = (uint32_t *)(N3DS_texture->unswizzledBuffer + (y * N3DS_texture->unswizzledPitch));
+                for (int x = 0; x < N3DS_texture->unswizzledWidth; x++, src++) {
+                    dst[SwizzleLUT[(x & 7) + ((y & 7) << 3)] + ((x & (~7)) << 3) + ((y & (~7)) * N3DS_texture->texture.width)] = *src;
+                }
+            }
+        } else if (SDL_BYTESPERPIXEL(texture->format) == 2) {
+            uint16_t *dst = N3DS_texture->texture.data;
+            for (int y = 0; y < N3DS_texture->unswizzledHeight; y++) {
+                uint16_t *src = (uint16_t *)(N3DS_texture->unswizzledBuffer + (y * N3DS_texture->unswizzledPitch));
+                for (int x = 0; x < N3DS_texture->unswizzledWidth; x++, src++) {
+                    dst[SwizzleLUT[(x & 7) + ((y & 7) << 3)] + ((x & (~7)) << 3) + ((y & (~7)) * N3DS_texture->texture.width)] = *src;
+                }
             }
         }
-    } else if (SDL_BYTESPERPIXEL(texture->format) == 2) {
-        uint16_t *dst = N3DS_texture->texture.data;
-        for (int y = 0; y < N3DS_texture->unswizzledHeight; y++) {
-            uint16_t *src = (uint16_t *)(N3DS_texture->unswizzledBuffer + (y * N3DS_texture->unswizzledPitch));
-            for (int x = 0; x < N3DS_texture->unswizzledWidth; x++, src++) {
-                dst[SwizzleLUT[(x & 7) + ((y & 7) << 3)] + ((x & (~7)) << 3) + ((y & (~7)) * N3DS_texture->texture.width)] = *src;
-            }
-        }
+    } else {
+        GX_TRANSFER_FORMAT fmt = TextureFmtToTransferFmt(N3DS_texture->texture.fmt);
+        GSPGPU_FlushDataCache(N3DS_texture->unswizzledBuffer, N3DS_texture->unswizzledSize);
+        C3D_SyncDisplayTransfer(
+            N3DS_texture->unswizzledBuffer,
+            GX_BUFFER_DIM(N3DS_texture->texture.width, N3DS_texture->texture.height),
+            N3DS_texture->texture.data,
+            GX_BUFFER_DIM(N3DS_texture->texture.width, N3DS_texture->texture.height),
+            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(1) | GX_TRANSFER_RAW_COPY(0) |
+                GX_TRANSFER_IN_FORMAT(fmt) | GX_TRANSFER_OUT_FORMAT(fmt) |
+                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
     }
 
     C3D_TexFlush(&N3DS_texture->texture);
@@ -355,7 +363,19 @@ static void N3DS_UnlockTexture(SDL_Renderer *renderer, SDL_Texture *texture)
 static void N3DS_SetTextureScaleMode(SDL_Texture *texture, SDL_ScaleMode scaleMode)
 {
     N3DS_TextureData *N3DS_texture = (N3DS_TextureData *)texture->internal;
-    GPU_TEXTURE_FILTER_PARAM filter = (scaleMode == SDL_SCALEMODE_NEAREST) ? GPU_NEAREST : GPU_LINEAR;
+    GPU_TEXTURE_FILTER_PARAM filter = GPU_NEAREST;
+
+    switch (scaleMode) {
+    case SDL_SCALEMODE_PIXELART:
+    case SDL_SCALEMODE_NEAREST:
+        filter = GPU_NEAREST;
+        break;
+    case SDL_SCALEMODE_LINEAR:
+        filter = GPU_LINEAR;
+        break;
+    default:
+        break;
+    }
 
     C3D_TexSetFilter(&N3DS_texture->texture, filter, filter);
 }
@@ -861,11 +881,12 @@ static bool N3DS_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd,
                 unsigned int y = SDL_max(0, rect->y), h = rect->h;
 
                 if (data->boundTarget) {
+                    N3DS_TextureData *N3DS_texture = (N3DS_TextureData *)data->boundTarget->internal;
                     C3D_SetScissor(GPU_SCISSOR_NORMAL,
-                                   SDL_min(data->renderTarget->frameBuf.width, x),
-                                   SDL_min(data->renderTarget->frameBuf.height, y),
-                                   SDL_min(data->renderTarget->frameBuf.width, x + w),
-                                   SDL_min(data->renderTarget->frameBuf.height, y + h));
+                                   SDL_min(N3DS_texture->texture.width, x),
+                                   SDL_min(N3DS_texture->texture.height, y),
+                                   SDL_min(N3DS_texture->texture.width, x + w),
+                                   SDL_min(N3DS_texture->texture.height, y + h));
                 } else {
                     C3D_SetScissor(
                         GPU_SCISSOR_NORMAL,
