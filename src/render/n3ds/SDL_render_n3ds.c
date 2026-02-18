@@ -20,13 +20,13 @@
 #ifdef SDL_VIDEO_RENDER_N3DS
 
 #include "../SDL_sysrender.h"
+#include "video/n3ds/SDL_n3dsvideo.h"
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_pixels.h>
 #include <SDL3/SDL_render.h>
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_video.h>
-#include "video/n3ds/SDL_n3dsvideo.h"
 
 #include <3ds.h>
 #include <citro3d.h>
@@ -463,7 +463,6 @@ static bool N3DS_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, S
             verts++;
         }
     } else {
-        N3DS_TextureData *N3DS_texture = (N3DS_TextureData *)texture->internal;
         for (i = 0; i < count; i++) {
             int j;
             float *xy_;
@@ -489,8 +488,8 @@ static bool N3DS_QueueGeometry(SDL_Renderer *renderer, SDL_RenderCommand *cmd, S
 
             verts->col = FColorToColor(col_);
 
-            verts->u = uv_[0] * N3DS_texture->texture.width;
-            verts->v = uv_[1] * N3DS_texture->texture.height;
+            verts->u = uv_[0];
+            verts->v = 1.0f - uv_[1];
 
             verts++;
         }
