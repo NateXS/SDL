@@ -583,6 +583,8 @@ struct SDL_VideoData
 
     bool cleared;
 
+    bool detect_device_hotplug;
+
     BYTE *rawinput;
     UINT rawinput_offset;
     UINT rawinput_size;
@@ -592,8 +594,8 @@ struct SDL_VideoData
     bool raw_mouse_enabled;
     bool raw_keyboard_enabled;
     bool raw_keyboard_flag_nohotkeys;
+    bool raw_keyboard_flag_inputsink;
     bool pending_E1_key_sequence;
-    Uint32 raw_input_enabled;
     SDL_PenID raw_input_fake_pen_id;
 
     WIN_GameInputData *gameinput_context;
